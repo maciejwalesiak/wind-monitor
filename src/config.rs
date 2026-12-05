@@ -60,6 +60,9 @@ pub struct SpotConfig {
     /// the spot's coordinates from the feed.
     #[serde(default)]
     pub daylight_only: bool,
+    /// Air temperature (°C) must be strictly greater than this. Off when unset.
+    #[serde(default)]
+    pub min_temp_c: Option<f64>,
     /// Model priority list, e.g. ["ICON 2.2 km", "GFS 13 km"].
     pub models: Vec<String>,
 }

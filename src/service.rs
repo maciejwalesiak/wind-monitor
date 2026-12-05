@@ -84,6 +84,17 @@ impl Service {
                 "daylight_only is set but the feed has no coordinates; no hours will match"
             );
         }
+        if spot.min_temp_c.is_some()
+            && forecast
+                .models
+                .iter()
+                .all(|m| m.rows.iter().all(|r| r.temp_c.is_none()))
+        {
+            tracing::warn!(
+                spot = spot.name,
+                "min_temp_c is set but the feed has no temperatures; no hours will match"
+            );
+        }
         let windows = criteria::find_windows(forecast, spot, now);
         tracing::info!(spot = spot.name, windows = windows.len(), "checked");
         let horizon = criteria::horizon_start(now);

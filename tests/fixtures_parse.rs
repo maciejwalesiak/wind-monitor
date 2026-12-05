@@ -8,6 +8,8 @@ use wind_monitor::windguru::{Forecast, parse};
 
 const CHALUPY: &str = include_str!("fixtures/chalupy_931293.html");
 const ZEGRZE: &str = include_str!("fixtures/zegrze_347.html");
+/// Saved 2026-12-05 with `v=WSPD,GUST,WDIRN,WDEG,TMP` (temperature column).
+const ZEGRZE_TMP: &str = include_str!("fixtures/zegrze_347_2026-12-05_tmp.html");
 /// Contains the MFWAM 10 km wave model, a block with only a `Date` column.
 const CHALUPY_MFWAM: &str = include_str!("fixtures/chalupy_931293_2026-12-05.html");
 
@@ -120,6 +122,7 @@ fn night_gap_falls_back_to_next_model() {
         sector: None,
         min_consecutive_hours: 1,
         daylight_only: false,
+        min_temp_c: None,
         models: vec!["Zephr-HD 2.6 km".into(), "GFS 13 km".into()],
     };
     let tl = criteria::timeline(&f, &spot, utc("2026-09-30T17:00:00Z"));
@@ -141,6 +144,7 @@ fn criteria_on_real_feed() {
         sector: None,
         min_consecutive_hours: 1,
         daylight_only: false,
+        min_temp_c: None,
         models: vec![
             "ICON 2.2 km".into(),
             "HARM-DK 2 km".into(),
@@ -160,4 +164,51 @@ fn criteria_on_real_feed() {
     none.sector = Some(Sector { from: 1.0, to: 2.0 });
     none.min_speed_kn = 40.0;
     assert!(criteria::find_windows(&f, &none, now).is_empty());
+}
+
+#[test]
+fn parses_temperature_column() {
+    let f = parse(ZEGRZE_TMP).unwrap();
+    check_rows_sane(&f);
+    for m in &f.models {
+        assert!(
+            m.rows.iter().all(|r| r.temp_c.is_some()),
+            "{} lacks TMP",
+            m.name
+        );
+    }
+    // Feeds saved without TMP parse with no temperature.
+    assert!(
+        parse(ZEGRZE).unwrap().models[0]
+            .rows
+            .iter()
+            .all(|r| r.temp_c.is_none())
+    );
+
+    let gfs = f.model("GFS 13 km").unwrap();
+    let at = |t: &str| gfs.rows.iter().find(|r| r.time == utc(t)).unwrap();
+    // "  Sun 6. 10h       4       9       W     264       2" at UTC+1
+    assert_eq!(at("2026-12-06T09:00:00Z").temp_c, Some(2.0));
+    // "  Sun 6. 17h       5       9     WSW     258      -0"
+    assert_eq!(at("2026-12-06T16:00:00Z").temp_c, Some(0.0));
+
+    let spot = SpotConfig {
+        id: 347,
+        name: "Zegrze".into(),
+        days_ahead: 2,
+        min_speed_kn: 0.0,
+        sector: None,
+        min_consecutive_hours: 1,
+        daylight_only: false,
+        min_temp_c: None,
+        models: vec!["GFS 13 km".into()],
+    };
+    let now = utc("2026-12-06T00:00:00Z");
+    assert!(!criteria::find_windows(&f, &spot, now).is_empty());
+    // Nowhere near 30 °C in December.
+    let warm = SpotConfig {
+        min_temp_c: Some(30.0),
+        ..spot
+    };
+    assert!(criteria::find_windows(&f, &warm, now).is_empty());
 }

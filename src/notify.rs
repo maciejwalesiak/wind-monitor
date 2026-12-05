@@ -159,6 +159,11 @@ pub fn window_message(spot_name: &str, window: &Window, decision: Decision, tz: 
         .max_gust_kn()
         .map(|g| format!("{g:.0} kn"))
         .unwrap_or_else(|| "n/a".to_string());
+    // Omitted when the feed has no temperatures (e.g. saved without TMP).
+    let temp = window
+        .temp_range_c()
+        .map(|(lo, hi)| format!("\nTemp: {}", temp_range_text(lo, hi)))
+        .unwrap_or_default();
     let prefix = if decision == Decision::Changed {
         "Update: "
     } else {
@@ -177,12 +182,26 @@ pub fn window_message(spot_name: &str, window: &Window, decision: Decision, tz: 
             "{when} ({hours} h)\n\
              Wind: max {:.0} kn, mean {:.1} kn\n\
              Gusts: up to {gusts}\n\
-             Direction: {dir}\n\
+             Direction: {dir}{temp}\n\
              Model: {}",
             window.peak_kn(),
             window.mean_kn(),
             window.models().join(", "),
         ),
+    }
+}
+
+/// `11–14 °C`, `12 °C` when both round the same, `-3 to 2 °C` when the low
+/// end is negative (a dash after a minus sign reads badly).
+fn temp_range_text(lo: f64, hi: f64) -> String {
+    // Adding 0.0 turns -0 into 0, so a rounded -0.3 doesn't print as "-0".
+    let (lo, hi) = (lo.round() + 0.0, hi.round() + 0.0);
+    if lo == hi {
+        format!("{lo:.0} °C")
+    } else if lo < 0.0 {
+        format!("{lo:.0} to {hi:.0} °C")
+    } else {
+        format!("{lo:.0}–{hi:.0} °C")
     }
 }
 
@@ -221,21 +240,22 @@ mod tests {
     fn formats_window_in_local_time() {
         let start: DateTime<Utc> = "2026-10-01T08:00:00Z".parse().unwrap();
         let hours: Vec<HourPoint> = [
-            (15.0, 20.0, 250.0, "ICON 2.2 km"),
-            (18.0, 24.0, 260.0, "ICON 2.2 km"),
-            (16.0, 22.0, 255.0, "GFS 13 km"),
+            (15.0, 20.0, 250.0, "ICON 2.2 km", 11.4),
+            (18.0, 24.0, 260.0, "ICON 2.2 km", 13.6),
+            (16.0, 22.0, 255.0, "GFS 13 km", 12.0),
         ]
         .iter()
         .enumerate()
-        .map(|(i, (s, g, d, m))| HourPoint {
+        .map(|(i, (s, g, d, m, t))| HourPoint {
             time: start + Duration::hours(i as i64),
             model: m.to_string(),
             speed_kn: *s,
             gust_kn: Some(*g),
             dir_deg: Some(*d),
+            temp_c: Some(*t),
         })
         .collect();
-        let w = Window {
+        let mut w = Window {
             spot_id: 1,
             start,
             end: start + Duration::hours(3),
@@ -249,9 +269,26 @@ mod tests {
              Wind: max 18 kn, mean 16.3 kn\n\
              Gusts: up to 24 kn\n\
              Direction: WSW (255°)\n\
+             Temp: 11–14 °C\n\
              Model: ICON 2.2 km, GFS 13 km"
         );
         let m = window_message("Chałupy", &w, Decision::Changed, chrono_tz::Europe::Warsaw);
         assert!(m.title.starts_with("Update: "));
+
+        // No temperatures in the feed: no Temp line.
+        for h in &mut w.hours {
+            h.temp_c = None;
+        }
+        let m = window_message("Chałupy", &w, Decision::New, chrono_tz::Europe::Warsaw);
+        assert!(!m.body.contains("Temp"), "{}", m.body);
+    }
+
+    #[test]
+    fn temp_range_formatting() {
+        assert_eq!(temp_range_text(11.4, 13.6), "11–14 °C");
+        assert_eq!(temp_range_text(12.2, 11.8 + 0.4), "12 °C");
+        assert_eq!(temp_range_text(-0.3, 0.2), "0 °C");
+        assert_eq!(temp_range_text(-3.0, 2.0), "-3 to 2 °C");
+        assert_eq!(temp_range_text(-5.0, -1.0), "-5 to -1 °C");
     }
 }

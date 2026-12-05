@@ -24,7 +24,7 @@ use std::time::Duration as StdDuration;
 pub const BASE_URL: &str = "https://micro.windguru.cz/";
 /// Variables requested from the feed. The parser reads columns by header name,
 /// so their order here does not matter.
-pub const VARIABLES: &str = "WSPD,GUST,WDIRN,WDEG";
+pub const VARIABLES: &str = "WSPD,GUST,WDIRN,WDEG,TMP";
 
 #[derive(Debug, Clone)]
 pub struct Forecast {
@@ -49,6 +49,8 @@ pub struct Row {
     pub speed_kn: Option<f64>,
     pub gust_kn: Option<f64>,
     pub dir_deg: Option<f64>,
+    /// Air temperature in °C (`TMP` column).
+    pub temp_c: Option<f64>,
 }
 
 impl Forecast {
@@ -204,8 +206,13 @@ fn parse_model_block(
     }
     let columns = &header[1..];
     let col = |name: &str| columns.iter().position(|c| *c == name);
-    let (speed_col, gust_col, deg_col, dirn_col) =
-        (col("WSPD"), col("GUST"), col("WDEG"), col("WDIRN"));
+    let (speed_col, gust_col, deg_col, dirn_col, temp_col) = (
+        col("WSPD"),
+        col("GUST"),
+        col("WDEG"),
+        col("WDIRN"),
+        col("TMP"),
+    );
     i += 1;
     if speed_col.is_none() {
         // Skip the units line and every row of this block.
@@ -282,6 +289,7 @@ fn parse_model_block(
             speed_kn: num(speed_col)?,
             gust_kn: num(gust_col)?,
             dir_deg,
+            temp_c: num(temp_col)?,
         });
         i += 1;
     }

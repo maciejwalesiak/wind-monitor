@@ -17,6 +17,7 @@ pub struct HourPoint {
     pub speed_kn: f64,
     pub gust_kn: Option<f64>,
     pub dir_deg: Option<f64>,
+    pub temp_c: Option<f64>,
 }
 
 /// A run of consecutive matching hours.
@@ -43,6 +44,17 @@ impl Window {
 
     pub fn max_gust_kn(&self) -> Option<f64> {
         self.hours.iter().filter_map(|h| h.gust_kn).reduce(f64::max)
+    }
+
+    /// Lowest and highest air temperature over the window, if any hour has one.
+    pub fn temp_range_c(&self) -> Option<(f64, f64)> {
+        self.hours
+            .iter()
+            .filter_map(|h| h.temp_c)
+            .fold(None, |acc, t| match acc {
+                None => Some((t, t)),
+                Some((lo, hi)) => Some((f64::min(lo, t), f64::max(hi, t))),
+            })
     }
 
     /// Circular mean of the hourly directions.
@@ -104,6 +116,7 @@ pub fn timeline(forecast: &Forecast, spot: &SpotConfig, now: DateTime<Utc>) -> V
                 speed_kn: speed,
                 gust_kn: row.gust_kn,
                 dir_deg: row.dir_deg,
+                temp_c: row.temp_c,
             });
         }
         t += Duration::hours(1);
@@ -136,6 +149,13 @@ fn hour_matches(spot: &SpotConfig, coords: Option<(f64, f64)>, h: &HourPoint) ->
         return false;
     }
     if spot.daylight_only && !is_daylight_hour(coords, h.time) {
+        return false;
+    }
+    // Temperature comes from the same model row as the wind; a missing value
+    // never matches.
+    if let Some(min) = spot.min_temp_c
+        && h.temp_c.is_none_or(|t| t <= min)
+    {
         return false;
     }
     match (spot.sector, h.dir_deg) {
@@ -212,6 +232,7 @@ mod tests {
                     speed_kn: *s,
                     gust_kn: s.map(|s| s + 5.0),
                     dir_deg: Some(270.0),
+                    temp_c: Some(15.0),
                 })
                 .collect(),
         }
@@ -226,6 +247,7 @@ mod tests {
             sector: None,
             min_consecutive_hours: 1,
             daylight_only: false,
+            min_temp_c: None,
             models: models.iter().map(|s| s.to_string()).collect(),
         }
     }
@@ -381,6 +403,30 @@ mod tests {
         sp.daylight_only = true;
         sp.min_consecutive_hours = 2;
         assert!(find_windows(&f, &sp, h(16)).is_empty());
+    }
+
+    #[test]
+    fn min_temp_is_strictly_greater_and_missing_never_matches() {
+        let mut m = model("GFS", 0, 1, &s(&[15.0; 5]));
+        for (r, t) in m
+            .rows
+            .iter_mut()
+            .zip([Some(8.0), Some(8.1), Some(12.0), None, Some(9.0)])
+        {
+            r.temp_c = t;
+        }
+        let f = fc(vec![m]);
+        let mut sp = spot(&["GFS"]);
+        sp.min_temp_c = Some(8.0);
+        let spans: Vec<_> = find_windows(&f, &sp, t0())
+            .iter()
+            .map(|w| (w.start, w.end))
+            .collect();
+        assert_eq!(spans, vec![(h(1), h(3)), (h(4), h(5))]);
+
+        // Off: temperature is ignored, missing values included.
+        sp.min_temp_c = None;
+        assert_eq!(find_windows(&f, &sp, t0()).len(), 1);
     }
 
     #[test]

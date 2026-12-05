@@ -165,6 +165,7 @@ mod tests {
                     speed_kn: *s,
                     gust_kn: None,
                     dir_deg: None,
+                    temp_c: None,
                 })
                 .collect(),
         }
