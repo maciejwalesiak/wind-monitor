@@ -127,7 +127,8 @@ pub fn parse(input: &str) -> Result<Forecast> {
         if let Some((name, init)) = parse_model_header(lines[i])? {
             let (model, next) = parse_model_block(&name, init, &lines, i + 1)
                 .with_context(|| format!("model {name}"))?;
-            models.push(model);
+            // Blocks without wind columns (e.g. the MFWAM wave model) are skipped.
+            models.extend(model);
             i = next;
         } else {
             i += 1;
@@ -179,12 +180,15 @@ fn parse_model_header(line: &str) -> Result<Option<(String, DateTime<Utc>)>> {
     Ok(Some((name, init.and_utc())))
 }
 
+/// Parses one model block starting after its header line. Returns `None` for a
+/// block that has no `WSPD` column: wave-only models such as MFWAM appear in
+/// `m=all` responses with just the `Date` column and are of no use here.
 fn parse_model_block(
     name: &str,
     init: DateTime<Utc>,
     lines: &[&str],
     start: usize,
-) -> Result<(ModelForecast, usize)> {
+) -> Result<(Option<ModelForecast>, usize)> {
     let mut i = start;
     // Column header: "Date  WSPD  GUST  WDIRN  WDEG"
     while i < lines.len() && lines[i].trim().is_empty() {
@@ -202,10 +206,19 @@ fn parse_model_block(
     let col = |name: &str| columns.iter().position(|c| *c == name);
     let (speed_col, gust_col, deg_col, dirn_col) =
         (col("WSPD"), col("GUST"), col("WDEG"), col("WDIRN"));
-    if speed_col.is_none() {
-        bail!("feed has no WSPD column");
-    }
     i += 1;
+    if speed_col.is_none() {
+        // Skip the units line and every row of this block.
+        i += 1;
+        while i < lines.len() {
+            let tokens: Vec<&str> = lines[i].split_whitespace().collect();
+            if !tokens.is_empty() && parse_row_prefix(&tokens).is_none() {
+                break;
+            }
+            i += 1;
+        }
+        return Ok((None, i));
+    }
 
     // Units line, first token is the row time offset: "(UTC+2)".
     let units = lines.get(i).ok_or_else(|| anyhow!("missing units line"))?;
@@ -275,11 +288,11 @@ fn parse_model_block(
 
     rows.sort_by_key(|r| r.time);
     Ok((
-        ModelForecast {
+        Some(ModelForecast {
             name: name.to_string(),
             init,
             rows,
-        },
+        }),
         i,
     ))
 }
@@ -380,6 +393,33 @@ GFS 13 km (init: 2026-12-31 18 UTC)
         // WDEG missing: falls back to the WDIRN text.
         assert_eq!(rows[1].dir_deg, Some(112.5));
         assert_eq!(rows[2].time, utc("2027-01-01T02:00:00Z"));
+    }
+
+    #[test]
+    fn skips_model_without_wind_columns() {
+        let text = "\
+Somewhere,  lat: 1, lon: 2
+
+MFWAM 10 km (init: 2026-12-05 12 UTC)
+
+        Date
+     (UTC+1)
+
+  Sat 5. 14h
+  Sat 5. 17h
+
+
+GFS 13 km (init: 2026-12-05 06 UTC)
+
+        Date    WSPD    GUST   WDIRN    WDEG
+     (UTC+1)   knots   knots    dir.    deg.
+
+  Sat 5. 14h      11      15      SE     128
+";
+        let f = parse(text).unwrap();
+        let names: Vec<&str> = f.models.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, ["GFS 13 km"]);
+        assert_eq!(f.models[0].rows.len(), 1);
     }
 
     #[test]

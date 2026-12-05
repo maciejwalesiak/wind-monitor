@@ -1,5 +1,5 @@
 //! Parser and criteria against real micro.windguru.cz responses saved on
-//! 2026-09-30 (`m=all&v=WSPD,GUST,WDIRN,WDEG`).
+//! 2026-09-30 and 2026-12-05 (`m=all&v=WSPD,GUST,WDIRN,WDEG`).
 
 use chrono::{DateTime, Duration, Utc};
 use wind_monitor::config::{Sector, SpotConfig};
@@ -8,6 +8,8 @@ use wind_monitor::windguru::{Forecast, parse};
 
 const CHALUPY: &str = include_str!("fixtures/chalupy_931293.html");
 const ZEGRZE: &str = include_str!("fixtures/zegrze_347.html");
+/// Contains the MFWAM 10 km wave model, a block with only a `Date` column.
+const CHALUPY_MFWAM: &str = include_str!("fixtures/chalupy_931293_2026-12-05.html");
 
 fn utc(s: &str) -> DateTime<Utc> {
     s.parse().unwrap()
@@ -91,6 +93,19 @@ fn parses_zegrze() {
     check_rows_sane(&f);
     assert!(f.model("icon 7 KM").is_some());
     assert!(f.model("ICON 2.2 km").is_none());
+}
+
+#[test]
+fn skips_wave_model_without_wind_columns() {
+    let f = parse(CHALUPY_MFWAM).unwrap();
+    assert!(CHALUPY_MFWAM.contains("MFWAM 10 km (init:"));
+    assert!(f.model("MFWAM 10 km").is_none());
+    // The models after MFWAM are still parsed.
+    assert!(f.model("IFS-HRES 9 km").is_some());
+    assert!(f.model("MET Nordic 1 km").is_some());
+    assert!(f.model("GDPS 15 km").is_some());
+    assert_eq!(f.models.len(), 13);
+    check_rows_sane(&f);
 }
 
 #[test]
